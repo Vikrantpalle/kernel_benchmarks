@@ -57,21 +57,24 @@ def test_decode_fixed_seqlen_across_batch(
     head_size: int,
     benchmark_log,
 ):
-    device = torch.cuda.get_device_name(0)
+    device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
 
-    seq_lens = torch.full((batch_size,), seq_len, dtype=torch.int32, device=device)
+    seq_lens = torch.full(
+        (batch_size,), seq_len, dtype=torch.int32, device=device
+    ).squeeze(-1)
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
-    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0)
-    page_indices = torch.randperm(MAX_PAGES, device=device)[: page_indptr[-1]]
+    total_pages = int(torch.sum(page_lens).item())
+    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
+    page_indices = torch.randperm(MAX_PAGES, device=device)[:total_pages]
 
-    last_page_len = page_lens % PAGE_SIZE
+    last_page_len = seq_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
 
     q = torch.randn(
-        (batch_size * seq_len, num_heads, head_size),
+        (batch_size, num_heads, head_size),
         dtype=torch.bfloat16,
         device=device,
     )
@@ -98,7 +101,7 @@ def test_decode_fixed_seqlen_across_batch(
     )
 
     o = decode_wrapper.run(q, kv_cache)
-    assert o.shape == (batch_size * seq_len, num_heads, head_size)
+    assert o.shape == (batch_size, num_heads, head_size)
 
     benchmark_case(
         lambda: decode_wrapper.run(q, kv_cache),
@@ -127,26 +130,33 @@ def test_decode_var_seqlen_across_batch(
     std_scale: int,
     benchmark_log,
 ):
-    device = torch.cuda.get_device_name(0)
+    device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
 
     normal_dist = Normal(torch.Tensor([seq_len]), torch.Tensor([seq_len * std_scale]))
 
-    seq_lens = normal_dist.sample((batch_size,)).to(dtype=torch.int32, device=device)
+    seq_lens = (
+        normal_dist.sample((batch_size,))
+        .to(dtype=torch.int32, device=device)
+        .squeeze(-1)
+    )
     seq_lens = torch.clamp_min(seq_lens, 1)
 
     total_tokens = int(torch.sum(seq_lens).item())
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
-    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0)
-    page_indices = torch.randperm(MAX_PAGES, device=device)[: page_indptr[-1]]
+    total_pages = int(torch.sum(page_lens).item())
+    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
+    page_indices = torch.randperm(MAX_PAGES, dtype=torch.int32, device=device)[
+        :total_pages
+    ]
 
-    last_page_len = page_lens % PAGE_SIZE
+    last_page_len = seq_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
 
     q = torch.randn(
-        (total_tokens, num_heads, head_size),
+        (batch_size, num_heads, head_size),
         dtype=torch.bfloat16,
         device=device,
     )
@@ -173,7 +183,7 @@ def test_decode_var_seqlen_across_batch(
     )
 
     o = decode_wrapper.run(q, kv_cache)
-    assert o.shape == (total_tokens, num_heads, head_size)
+    assert o.shape == (batch_size, num_heads, head_size)
 
     benchmark_case(
         lambda: decode_wrapper.run(q, kv_cache),
@@ -187,8 +197,8 @@ def test_decode_var_seqlen_across_batch(
             "num_kv_heads": num_kv_heads,
             "head_size": head_size,
             "total_tokens": total_tokens,
-            "seq_lens_mean": torch.mean(seq_lens).item(),
-            "seq_lens_std": torch.std(seq_lens).item(),
+            "seq_lens_mean": torch.mean(seq_lens, dtype=torch.float).item(),
+            "seq_lens_std": torch.std(seq_lens.to(torch.float)).item(),
             "seq_lens_max": torch.max(seq_lens).item(),
             "seq_lens_min": torch.min(seq_lens).item(),
         },
@@ -208,23 +218,25 @@ def test_decode_iter_fixed_seqlen_across_batch(
     decode_iter: int,
     benchmark_log,
 ):
-    device = torch.cuda.get_device_name(0)
+    device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
 
     seq_len += decode_iter
 
-    seq_lens = torch.full((batch_size,), seq_len, dtype=torch.int32, device=device)
+    seq_lens = torch.full(
+        (batch_size,), seq_len, dtype=torch.int32, device=device
+    ).squeeze(-1)
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
-    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0)
+    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
     page_indices = torch.randperm(MAX_PAGES, device=device)[: page_indptr[-1]]
 
     last_page_len = page_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
 
     q = torch.randn(
-        (batch_size * seq_len, num_heads, head_size),
+        (batch_size, num_heads, head_size),
         dtype=torch.bfloat16,
         device=device,
     )
@@ -251,7 +263,7 @@ def test_decode_iter_fixed_seqlen_across_batch(
     )
 
     o = decode_wrapper.run(q, kv_cache)
-    assert o.shape == (batch_size * seq_len, num_heads, head_size)
+    assert o.shape == (batch_size, num_heads, head_size)
 
     benchmark_case(
         lambda: decode_wrapper.run(q, kv_cache),
@@ -283,27 +295,31 @@ def test_decode_iter_var_seqlen_across_batch(
     decode_iter: int,
     benchmark_log,
 ):
-    device = torch.cuda.get_device_name(0)
+    device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
 
     normal_dist = Normal(torch.Tensor([seq_len]), torch.Tensor([seq_len * std_scale]))
 
-    seq_lens = normal_dist.sample((batch_size,)).to(dtype=torch.int32, device=device)
+    seq_lens = (
+        normal_dist.sample((batch_size,))
+        .to(dtype=torch.int32, device=device)
+        .squeeze(-1)
+    )
     seq_lens = torch.clamp_min(seq_lens, 1)
     seq_lens += decode_iter
 
     total_tokens = int(torch.sum(seq_lens).item())
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
-    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0)
+    page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
     page_indices = torch.randperm(MAX_PAGES, device=device)[: page_indptr[-1]]
 
-    last_page_len = page_lens % PAGE_SIZE
+    last_page_len = seq_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
 
     q = torch.randn(
-        (total_tokens, num_heads, head_size),
+        (batch_size, num_heads, head_size),
         dtype=torch.bfloat16,
         device=device,
     )
@@ -330,7 +346,7 @@ def test_decode_iter_var_seqlen_across_batch(
     )
 
     o = decode_wrapper.run(q, kv_cache)
-    assert o.shape == (total_tokens, num_heads, head_size)
+    assert o.shape == (batch_size, num_heads, head_size)
 
     benchmark_case(
         lambda: decode_wrapper.run(q, kv_cache),
@@ -345,8 +361,8 @@ def test_decode_iter_var_seqlen_across_batch(
             "num_kv_heads": num_kv_heads,
             "head_size": head_size,
             "total_tokens": total_tokens,
-            "seq_lens_mean": torch.mean(seq_lens).item(),
-            "seq_lens_std": torch.std(seq_lens).item(),
+            "seq_lens_mean": torch.mean(seq_lens, dtype=torch.float).item(),
+            "seq_lens_std": torch.std(seq_lens.to(torch.float)).item(),
             "seq_lens_max": torch.max(seq_lens).item(),
             "seq_lens_min": torch.min(seq_lens).item(),
         },
