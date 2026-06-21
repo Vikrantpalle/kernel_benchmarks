@@ -9,10 +9,10 @@ import numpy as np
 from torch.distributions import Normal
 
 
-SEQ_LENS = [2**x for x in range(10)]
+SEQ_LENS = [2**x for x in range(15)]
 BATCH_SIZES = [2**x for x in range(10)]
 DECODE_ITERS = [x for x in range(512, 1024, 10)]
-MAX_PAGES = 20000
+MAX_PAGES = 30000
 PAGE_SIZE = 16
 TORCH_SEED = 3067
 
@@ -48,7 +48,7 @@ def benchmark_case(
 
 @pytest.mark.parametrize("seq_len", SEQ_LENS)
 @pytest.mark.parametrize("batch_size", BATCH_SIZES)
-@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 512)])
+@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 128)])
 def test_decode_fixed_seqlen_across_batch(
     seq_len: int,
     batch_size: int,
@@ -57,18 +57,21 @@ def test_decode_fixed_seqlen_across_batch(
     head_size: int,
     benchmark_log,
 ):
+    if (seq_len + PAGE_SIZE - 1) // PAGE_SIZE * batch_size >= MAX_PAGES:
+        pytest.skip("max pages not enough")
+
     device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
 
-    seq_lens = torch.full(
-        (batch_size,), seq_len, dtype=torch.int32, device=device
-    ).squeeze(-1)
+    seq_lens = torch.full((batch_size,), seq_len, dtype=torch.int32, device=device)
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
     total_pages = int(torch.sum(page_lens).item())
     page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
-    page_indices = torch.randperm(MAX_PAGES, device=device)[:total_pages]
+    page_indices = torch.randperm(MAX_PAGES, dtype=torch.int32, device=device)[
+        :total_pages
+    ]
 
     last_page_len = seq_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
@@ -119,7 +122,7 @@ def test_decode_fixed_seqlen_across_batch(
 
 @pytest.mark.parametrize("seq_len", SEQ_LENS)
 @pytest.mark.parametrize("batch_size", BATCH_SIZES)
-@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 512)])
+@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 128)])
 @pytest.mark.parametrize("std_scale", [0.2, 0.5, 0.8])
 def test_decode_var_seqlen_across_batch(
     seq_len: int,
@@ -130,6 +133,7 @@ def test_decode_var_seqlen_across_batch(
     std_scale: int,
     benchmark_log,
 ):
+
     device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
@@ -147,6 +151,10 @@ def test_decode_var_seqlen_across_batch(
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
     total_pages = int(torch.sum(page_lens).item())
+
+    if total_pages >= MAX_PAGES:
+        pytest.skip("max pages not enough")
+
     page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
     page_indices = torch.randperm(MAX_PAGES, dtype=torch.int32, device=device)[
         :total_pages
@@ -208,7 +216,7 @@ def test_decode_var_seqlen_across_batch(
 @pytest.mark.parametrize("seq_len", [512])
 @pytest.mark.parametrize("batch_size", BATCH_SIZES[::2])
 @pytest.mark.parametrize("decode_iter", DECODE_ITERS)
-@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 512)])
+@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 128)])
 def test_decode_iter_fixed_seqlen_across_batch(
     seq_len: int,
     batch_size: int,
@@ -218,19 +226,22 @@ def test_decode_iter_fixed_seqlen_across_batch(
     decode_iter: int,
     benchmark_log,
 ):
+    if (seq_len + PAGE_SIZE - 1) // PAGE_SIZE * batch_size >= MAX_PAGES:
+        pytest.skip("max pages not enough")
+
     device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
 
     seq_len += decode_iter
 
-    seq_lens = torch.full(
-        (batch_size,), seq_len, dtype=torch.int32, device=device
-    ).squeeze(-1)
+    seq_lens = torch.full((batch_size,), seq_len, dtype=torch.int32, device=device)
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
     page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
-    page_indices = torch.randperm(MAX_PAGES, device=device)[: page_indptr[-1]]
+    page_indices = torch.randperm(MAX_PAGES, dtype=torch.int32, device=device)[
+        : page_indptr[-1]
+    ]
 
     last_page_len = page_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
@@ -283,7 +294,7 @@ def test_decode_iter_fixed_seqlen_across_batch(
 @pytest.mark.parametrize("seq_len", [512])
 @pytest.mark.parametrize("batch_size", BATCH_SIZES[::2])
 @pytest.mark.parametrize("decode_iter", DECODE_ITERS)
-@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 512)])
+@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 128)])
 @pytest.mark.parametrize("std_scale", [0.5])
 def test_decode_iter_var_seqlen_across_batch(
     seq_len: int,
@@ -312,8 +323,15 @@ def test_decode_iter_var_seqlen_across_batch(
     total_tokens = int(torch.sum(seq_lens).item())
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
+    total_pages = int(torch.sum(page_lens).item())
+
+    if total_pages >= MAX_PAGES:
+        pytest.skip("max pages not enough")
+
     page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
-    page_indices = torch.randperm(MAX_PAGES, device=device)[: page_indptr[-1]]
+    page_indices = torch.randperm(MAX_PAGES, dtype=torch.int32, device=device)[
+        :total_pages
+    ]
 
     last_page_len = seq_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
@@ -371,7 +389,7 @@ def test_decode_iter_var_seqlen_across_batch(
 
 @pytest.mark.parametrize("seq_len", SEQ_LENS)
 @pytest.mark.parametrize("batch_size", BATCH_SIZES)
-@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 512)])
+@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 128)])
 def test_prefill_fixed_seqlen_across_batch(
     seq_len: int,
     batch_size: int,
@@ -380,19 +398,23 @@ def test_prefill_fixed_seqlen_across_batch(
     head_size: int,
     benchmark_log,
 ):
+    if (seq_len + PAGE_SIZE - 1) // PAGE_SIZE * batch_size >= MAX_PAGES:
+        pytest.skip("max pages not enough")
+
     device = torch.cuda.current_device()
     torch.manual_seed(TORCH_SEED)
     set_seed(TORCH_SEED)
 
-    seq_lens = torch.full(
-        (batch_size,), seq_len, dtype=torch.int32, device=device
-    ).squeeze(-1)
+    seq_lens = torch.full((batch_size,), seq_len, dtype=torch.int32, device=device)
     seq_indptr = torch.cumsum(F.pad(seq_lens, (1, 0), value=0), 0).to(torch.int32)
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
     total_pages = int(torch.sum(page_lens).item())
+
     page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
-    page_indices = torch.randperm(MAX_PAGES, device=device)[:total_pages]
+    page_indices = torch.randperm(MAX_PAGES, dtype=torch.int32, device=device)[
+        :total_pages
+    ]
 
     last_page_len = seq_lens % PAGE_SIZE
     last_page_len[last_page_len == 0] = PAGE_SIZE
@@ -445,7 +467,7 @@ def test_prefill_fixed_seqlen_across_batch(
 
 @pytest.mark.parametrize("seq_len", SEQ_LENS)
 @pytest.mark.parametrize("batch_size", BATCH_SIZES)
-@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 512)])
+@pytest.mark.parametrize("num_heads, num_kv_heads, head_size", [(32, 8, 128)])
 @pytest.mark.parametrize("std_scale", [0.2, 0.5, 0.8])
 def test_prefill_var_seqlen_across_batch(
     seq_len: int,
@@ -474,6 +496,8 @@ def test_prefill_var_seqlen_across_batch(
 
     page_lens = (seq_lens + PAGE_SIZE - 1) // PAGE_SIZE
     total_pages = int(torch.sum(page_lens).item())
+    if total_pages >= MAX_PAGES:
+        pytest.skip("max pages not enough")
     page_indptr = torch.cumsum(F.pad(page_lens, (1, 0), value=0), 0).to(torch.int32)
     page_indices = torch.randperm(MAX_PAGES, dtype=torch.int32, device=device)[
         :total_pages
